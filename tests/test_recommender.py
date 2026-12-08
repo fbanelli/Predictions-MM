@@ -6,13 +6,14 @@ import pytest
 from predictions_mm.attributes import Attributes
 from predictions_mm.config import RecommenderConfig, RecommenderStrategy, SimulationConfig
 from predictions_mm.model import School
+from predictions_mm.policy import BaselinePolicy, TruthfulPolicy
 from predictions_mm.recommender import predict_school_outcome, recommend_for_student
 
 
 def _setup_school(cfg: SimulationConfig) -> School:
     school = School(cfg)
     school.attr = Attributes([5.0])
-    school.strategy = "truthful"
+    school.set_policy(TruthfulPolicy())
     school.prestige = 4.5
     school.history = {
         0: {Attributes([2.0]): (4.0, 3), Attributes([5.0]): (5.0, 2)},
@@ -49,7 +50,7 @@ def test_all_recommender_strategies_return_valid_scores(strategy: RecommenderStr
 def test_perfect_info_matches_school_decision():
     cfg = SimulationConfig(recommender=RecommenderConfig(strategy="perfect_info", noise=0.0))
     school = _setup_school(cfg)
-    school.strategy = "baseline"
+    school.set_policy(BaselinePolicy())
     st_attr = Attributes([2.0])
 
     pred = predict_school_outcome(st_attr, school, cfg, year_no=0, rng=np.random.RandomState(0))

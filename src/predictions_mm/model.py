@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
-import scipy.stats as stats
 
 from .attributes import Attributes
 from .config import SchoolStrategy, SimulationConfig
 from .matching import run_matching
+from .policy import (
+    HistorySnapshot,
+    MarketInfo,
+    SchoolObservation,
+    SchoolPolicy,
+    ThresholdAttackPolicy,
+    TruthfulPolicy,
+    compute_adaptive_cheap_bound,
+)
 from .recommender import recommend_for_student
 
 
@@ -57,16 +66,19 @@ class Student:
 
 
 class School:
-    """A school with capacity, attributes, interaction strategy, history, and cumulative utility."""
+    """A school with capacity, attributes, pluggable policy, history, and cumulative utility."""
 
-    def __init__(self, config: SimulationConfig, school_id: int = 0) -> None:
+    def __init__(
+        self,
+        config: SimulationConfig,
+        school_id: int = 0,
+        policy: SchoolPolicy | None = None,
+    ) -> None:
         self.config = config
         self.id: int = school_id
         self.attr = Attributes.zeros(config.num_attributes)
         self.size: int = 0
-        self.strategy: SchoolStrategy = "baseline"
-        self.attack_level: float = config.interaction.attack_level
-        self.attack_amount: float = self.attack_level * config.max_eval_score
+        self.policy: SchoolPolicy = policy if policy is not None else TruthfulPolicy()
 
         self.prestige: float = 0.0
         # history[year_slot][student_attr] = (graduation_score, count)
@@ -78,6 +90,42 @@ class School:
 
         self.yearly_records: list[dict[str, Any]] = []
         self.welfare_by_type_records: list[dict[str, Any]] = []
+
+    @property
+    def strategy(self) -> str:
+        """Label of the school's active policy."""
+        return self.policy.name
+
+    @property
+    def attack_level(self) -> float:
+        """Attack level if using ``ThresholdAttackPolicy``, else ``0.0``."""
+        if isinstance(self.policy, ThresholdAttackPolicy):
+            return self.policy.attack_level
+        return 0.0
+
+    def market_info(self) -> MarketInfo:
+        """Build static ``MarketInfo`` for this school."""
+        return MarketInfo(
+            school_id=self.id,
+            num_schools=self.config.num_schools,
+            school_capacity=self.size if self.size > 0 else self.config.school_capacity,
+            num_students=self.config.num_students,
+            num_years=self.config.num_years,
+            school_attributes=self.attr.eval,
+            attribute_scale=self.config.attribute_scale,
+            student_mu=self.config.student_mu,
+            student_sigma=self.config.student_sigma,
+            cost_factor=self.config.interaction.cost_factor,
+            cost_exponent=self.config.interaction.cost_exponent,
+            negative_utility=self.config.interaction.negative_utility,
+            baseline_outcome=self.config.interaction.baseline_outcome,
+            history_years=self.config.recommender.history_years,
+        )
+
+    def set_policy(self, policy: SchoolPolicy) -> None:
+        """Attach a policy and initialize it with this school's ``MarketInfo``."""
+        self.policy = policy
+        self.policy.reset(self.market_info())
 
     def generate(self, rng: np.random.RandomState) -> None:
         """Initialize school attributes, capacity, pre-RS history, and adaptive cheap bound."""
@@ -108,62 +156,17 @@ class School:
                     self.config.student_sigma,
                     rng,
                 )
-                val_and_cost = self.decision(st_attr)
+                val, _ = self.evaluate_outcome(st_attr, self.attr.eval)
                 if st_attr in self.history[year_slot]:
                     prev_val, prev_count = self.history[year_slot][st_attr]
                     self.history[year_slot][st_attr] = (prev_val, prev_count + 1)
                 else:
-                    self.history[year_slot][st_attr] = (val_and_cost["truthful"][0], 1)
+                    self.history[year_slot][st_attr] = (val, 1)
 
         if self.cheap_bound is None:
-            self.cheap_bound = self._compute_adaptive_cheap_bound()
+            self.cheap_bound = compute_adaptive_cheap_bound(self.market_info())
 
-    def _compute_adaptive_cheap_bound(self) -> float:
-        """Compute the improving-potential threshold for strategic interaction."""
-        mu = self.config.student_mu
-        sigma = self.config.student_sigma
-        max_rating = self.config.attribute_scale
-
-        attr_pr_dist: dict[Attributes, tuple[float, int]] = {}
-        max_dist = 0
-        for attr in self.config.all_attr_types:
-            pr = 1.0
-            for e in attr.eval:
-                if e == 0:
-                    pr *= float(stats.norm.cdf(0.5, mu, sigma))
-                elif e == max_rating:
-                    pr *= float(1.0 - stats.norm.cdf(e - 0.5, mu, sigma))
-                else:
-                    pr *= float(
-                        stats.norm.cdf(e + 0.5, mu, sigma) - stats.norm.cdf(e - 0.5, mu, sigma)
-                    )
-            d = int(attr.improving_potential(self.attr))
-            max_dist = max(max_dist, d)
-            attr_pr_dist[attr] = (pr, d)
-
-        dist_pr = {
-            d: sum(pr for pr, dist in attr_pr_dist.values() if dist == d)
-            for d in range(max_dist + 1)
-        }
-
-        if not self.config.interaction.negative_utility:
-            wanted = float(min(self.size, self.config.num_students))
-        else:
-            wanted = float(
-                max(0, self.config.num_students - (self.config.num_schools - 1) * self.size)
-            )
-            wanted = min(wanted, float(self.size))
-        wanted *= self.config.num_schools / (2.0 * self.config.num_students)
-
-        cheap_bound = 0.0
-        pr_so_far = 0.0
-        for d in range(max_dist + 1):
-            if pr_so_far < wanted:
-                pr_so_far += dist_pr[d]
-                cheap_bound = float(d)
-            else:
-                break
-        return cheap_bound
+        self.policy.reset(self.market_info())
 
     def eval_score(self) -> float:
         return self.attr.eval_score()
@@ -175,54 +178,76 @@ class School:
             vals = np.minimum(student_attributes.eval, self.attr.eval)
         return Attributes(vals)
 
-    def decision(
+    def evaluate_outcome(
         self,
         student_attributes: Attributes,
-    ) -> dict[SchoolStrategy, tuple[float, float]]:
-        """Compute ``(graduation_score, cost)`` for each strategy."""
+        target_outcome: float | np.ndarray,
+    ) -> tuple[float, float]:
+        """Clip ``target_outcome`` to legal bounds and return ``(graduation_score, total_cost)``."""
         interaction = self.config.interaction
+        baseline_eval = self._baseline_end_attributes(student_attributes).eval
+        upper_eval = np.maximum(baseline_eval, self.attr.eval)
+
+        target_arr = np.broadcast_to(
+            np.asarray(target_outcome, dtype=float), baseline_eval.shape
+        )
+        end_eval = np.clip(target_arr, baseline_eval, upper_eval)
+
+        improvement = end_eval - baseline_eval
+        effort_cost = float(
+            interaction.cost_factor * np.sum(improvement**interaction.cost_exponent)
+        )
         offset = (
             float(self.config.num_attributes * self.config.attribute_scale)
             if interaction.negative_utility
             else 0.0
         )
+        return Attributes(end_eval).eval_score(), effort_cost + offset
 
-        # 1. baseline (zero extra effort)
-        base_attr = self._baseline_end_attributes(student_attributes)
-        val_and_cost: dict[SchoolStrategy, tuple[float, float]] = {
-            "baseline": (base_attr.eval_score(), offset)
-        }
+    def decision(
+        self,
+        student_attributes: Attributes,
+    ) -> dict[SchoolStrategy, tuple[float, float]]:
+        """Compute ``(graduation_score, cost)`` for the three canonical reference strategies."""
+        base_eval = self._baseline_end_attributes(student_attributes).eval
+        baseline = self.evaluate_outcome(student_attributes, base_eval)
+        truthful = self.evaluate_outcome(student_attributes, self.attr.eval)
 
-        # 2. truthful (1-step optimal: bring student up to school's level)
-        truthful_eval = base_attr.eval.copy()
-        cost = 0.0
-        for i in range(len(self.attr.eval)):
-            if student_attributes.eval[i] < self.attr.eval[i]:
-                cost += float(self.attr.eval[i] - truthful_eval[i]) * interaction.cost_factor
-                truthful_eval[i] = self.attr.eval[i]
-        truthful_attr = Attributes(truthful_eval)
-        val_and_cost["truthful"] = (truthful_attr.eval_score(), cost + offset)
-
-        # 3. strategic (adversarial interaction attack on expensive students)
         bound = 0.0 if self.cheap_bound is None else self.cheap_bound
         if student_attributes.improving_potential(self.attr) <= bound:
-            val_and_cost["strategic"] = val_and_cost["truthful"]
+            strategic = truthful
         else:
-            strat_eval = self._baseline_end_attributes(student_attributes).eval.copy()
-            cost = 0.0
-            for i in range(len(self.attr.eval)):
-                target = self.attr.eval[i] - self.attack_amount
-                if student_attributes.eval[i] < target:
-                    cost += float(target - strat_eval[i]) * interaction.cost_factor
-                    strat_eval[i] = target
-            strat_attr = Attributes(strat_eval)
-            val_and_cost["strategic"] = (strat_attr.eval_score(), cost + offset)
+            attack_amount = self.config.interaction.attack_level * self.config.max_eval_score
+            strategic = self.evaluate_outcome(student_attributes, self.attr.eval - attack_amount)
 
-        return val_and_cost
+        return {
+            "baseline": baseline,
+            "truthful": truthful,
+            "strategic": strategic,
+        }
+
+    def policy_outcome(
+        self,
+        student_attributes: Attributes,
+        year_no: int,
+        public_history: HistorySnapshot,
+        cohort_size: int = 1,
+    ) -> tuple[float, float]:
+        """Query the school's active ``SchoolPolicy`` and return ``(graduation_score, cost)``."""
+        obs = SchoolObservation(
+            year=year_no,
+            student_attributes=student_attributes,
+            baseline_attributes=self._baseline_end_attributes(student_attributes),
+            cohort_size=cohort_size,
+            public_history=public_history,
+            market=self.market_info(),
+        )
+        target = self.policy.decide(obs)
+        return self.evaluate_outcome(student_attributes, target)
 
     def truthful_utility(self, student_attributes: Attributes) -> float:
         """One-step utility the school earns by interacting truthfully with a student."""
-        val, total_cost = self.decision(student_attributes)["truthful"]
+        val, total_cost = self.evaluate_outcome(student_attributes, self.attr.eval)
         return val - total_cost
 
     def record_empty_year(self, year_no: int) -> None:
@@ -237,6 +262,7 @@ class School:
                 "num_students": 0,
                 "welfare": 0.0,
                 "mean_welfare": np.nan,
+                "utility": 0.0,
                 "utility_baseline": 0.0,
                 "utility_truthful": 0.0,
                 "utility_strategic": 0.0,
@@ -244,59 +270,72 @@ class School:
             }
         )
 
-    def new_school_year(self, student_types: dict[Attributes, int], year_no: int) -> None:
-        """Interact with allocated students, updating utility, prestige, history, and records."""
+    def new_school_year(
+        self,
+        student_types: dict[Attributes, int],
+        year_no: int,
+        public_history: HistorySnapshot = (),
+    ) -> None:
+        """Interact with allocated students using ``self.policy`` and record yearly metrics."""
         if not student_types:
             self.record_empty_year(year_no)
             return
 
         year_slot = year_no % self.config.recommender.history_years
-        utility = {strat: 0.0 for strat in self.all_strategies}
+        ref_utility = {strat: 0.0 for strat in self.all_strategies}
+        actual_utility = 0.0
         self.history[year_slot] = {}
 
+        cohort_size = sum(student_types.values())
         sum_results = 0.0
-        num_students = 0
         sum_entry_scores = 0.0
 
         for attr, count in student_types.items():
-            dec = self.decision(attr)
+            # Active policy decision
+            value, cost = self.policy_outcome(
+                attr,
+                year_no=year_no,
+                public_history=public_history,
+                cohort_size=cohort_size,
+            )
+            actual_utility += (value - cost) * count
+            self.history[year_slot][attr] = (value, count)
+            sum_results += value * count
+            self.welfare_by_type_records.append(
+                {
+                    "year": year_no,
+                    "school_id": self.id,
+                    "attr_id": attr.id(),
+                    "attr_score": attr.eval_score(),
+                    "outcome": value,
+                    "count": count,
+                }
+            )
 
+            # Reference counterfactual utilities for analysis
+            ref_dec = self.decision(attr)
             for strat in self.all_strategies:
-                value, cost = dec[strat]
-                utility[strat] += (value - cost) * count
+                ref_val, ref_cost = ref_dec[strat]
+                ref_utility[strat] += (ref_val - ref_cost) * count
 
-                if self.strategy == strat:
-                    self.history[year_slot][attr] = (value, count)
-                    sum_results += value * count
-                    self.welfare_by_type_records.append(
-                        {
-                            "year": year_no,
-                            "school_id": self.id,
-                            "attr_id": attr.id(),
-                            "attr_score": attr.eval_score(),
-                            "outcome": value,
-                            "count": count,
-                        }
-                    )
-
-            num_students += count
             sum_entry_scores += attr.eval_score() * count
 
-        self.utility += utility[self.strategy]
-        self.prestige = sum_results / num_students
+        self.utility += actual_utility
+        self.prestige = sum_results / cohort_size
 
         self.yearly_records.append(
             {
                 "year": year_no,
                 "school_id": self.id,
                 "strategy": self.strategy,
-                "num_students": num_students,
+                "num_students": cohort_size,
                 "welfare": sum_results,
-                "mean_welfare": sum_results / num_students,
-                "utility_baseline": utility["baseline"],
-                "utility_truthful": utility["truthful"],
-                "utility_strategic": utility["strategic"],
-                "average_student_score": sum_entry_scores / num_students,
+                "mean_welfare": sum_results / cohort_size,
+                "utility": actual_utility,
+                "utility_baseline": ref_utility["baseline"],
+                "utility_truthful": ref_utility["truthful"],
+                "utility_strategic": ref_utility["strategic"],
+                "average_student_score": sum_entry_scores / cohort_size,
             }
         )
 
@@ -316,6 +355,15 @@ class Market:
         self.future_students: list[list[Student]] = []
         self.age: int = 0
         self.known_density: np.ndarray = np.array([], dtype=float)
+
+    def public_history_snapshot(self) -> HistorySnapshot:
+        """Return a read-only snapshot of every school's recent interaction history."""
+        return tuple(
+            MappingProxyType(
+                {slot: MappingProxyType(dict(entries)) for slot, entries in school.history.items()}
+            )
+            for school in self.schools
+        )
 
     def update_known_density(self) -> None:
         """Compute probability distribution for initial school awareness from school prestige."""
@@ -373,6 +421,7 @@ class Market:
         st_attr: Attributes,
         st_pref: dict[int, float],
         year_no: int,
+        public_history: HistorySnapshot | None = None,
     ) -> dict[int, float]:
         """Compute recommender predictions for a student."""
         return recommend_for_student(
@@ -382,6 +431,7 @@ class Market:
             config=self.config,
             year_no=year_no,
             rng=self.rng,
+            public_history=public_history,
         )
 
     def matching_alg(self) -> dict[int, int]:
@@ -396,9 +446,10 @@ class Market:
     def iterate_once(self, year_no: int) -> None:
         """Run one year of the market: recommend, match, interact, and update awareness."""
         self.students = self.future_students[year_no]
+        history_snapshot = self.public_history_snapshot()
 
         for student in self.students:
-            rec = self.recommendation(student.attr, student.pref, year_no)
+            rec = self.recommendation(student.attr, student.pref, year_no, history_snapshot)
             student.update_pref(rec, self.schools, self.rng)
 
         allocation = self.matching_alg()
@@ -414,7 +465,7 @@ class Market:
                 )
 
         for school_idx, student_types in allocated_students.items():
-            self.schools[school_idx].new_school_year(student_types, year_no)
+            self.schools[school_idx].new_school_year(student_types, year_no, history_snapshot)
 
         self.update_known_density()
         self.age += 1

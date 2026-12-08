@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -16,10 +17,10 @@ from .config import (
     InteractionConfig,
     MatchingConfig,
     RecommenderConfig,
-    SchoolStrategy,
     SimulationConfig,
 )
 from .model import Market
+from .policy import SchoolPolicy, ThresholdAttackPolicy, TruthfulPolicy
 
 DEFAULT_SEEDS: tuple[int, ...] = (
     97, 9301, 1807, 2184, 4089, 2695, 3807, 1608, 2318, 3240,
@@ -42,8 +43,9 @@ class SimulationResult:
         ``attributes``, ``utility``, ``final_prestige``.
     yearly:
         One row per ``(year, school_id)``: ``year``, ``school_id``, ``strategy``,
-        ``num_students``, ``welfare``, ``mean_welfare``, ``utility_baseline``,
-        ``utility_truthful``, ``utility_strategic``, ``average_student_score``.
+        ``num_students``, ``welfare``, ``mean_welfare``, ``utility``,
+        ``utility_baseline``, ``utility_truthful``, ``utility_strategic``,
+        ``average_student_score``.
     welfare_by_type:
         One row per ``(year, school_id, attr_id)`` observed: ``year``, ``school_id``,
         ``attr_id``, ``attr_score``, ``outcome``, ``count``.
@@ -55,6 +57,23 @@ class SimulationResult:
     welfare_by_type: pd.DataFrame
 
 
+def _default_policies(config: SimulationConfig) -> list[SchoolPolicy]:
+    """Build default per-school policies from ``config.interaction``."""
+    num_truthful = config.num_schools - config.interaction.num_strategic_schools
+    policies: list[SchoolPolicy] = []
+    for idx in range(config.num_schools):
+        if idx < num_truthful:
+            policies.append(TruthfulPolicy())
+        else:
+            policies.append(
+                ThresholdAttackPolicy(
+                    attack_level=config.interaction.attack_level,
+                    cheap_bound=config.interaction.cheap_bound,
+                )
+            )
+    return policies
+
+
 class Simulation:
     """Runs a single market simulation from a ``SimulationConfig``."""
 
@@ -64,41 +83,29 @@ class Simulation:
 
     def simulate(
         self,
-        given_strategies: list[tuple[SchoolStrategy, float]] | None = None,
+        policies: Sequence[SchoolPolicy] | None = None,
     ) -> SimulationResult:
         """Run the simulation and return a tidy ``SimulationResult``.
 
         Parameters
         ----------
-        given_strategies:
-            Optional list of ``(strategy, attack_level)`` pairs, one per school.
+        policies:
+            Optional sequence of ``SchoolPolicy`` instances, one per school.
             When omitted, the last ``config.interaction.num_strategic_schools``
-            schools play ``"strategic"`` and the rest play ``"truthful"``.
+            schools use ``ThresholdAttackPolicy`` and the rest use ``TruthfulPolicy``.
         """
         config = self.config
         rng = np.random.RandomState(config.seed)
         market = Market(config, rng=rng)
         market.generate()
 
-        if not given_strategies:
-            num_truthful = len(market.schools) - config.interaction.num_strategic_schools
-            for idx, school in enumerate(market.schools):
-                school.strategy = "truthful" if idx < num_truthful else "strategic"
-                school.attack_level = (
-                    0.0 if school.strategy != "strategic" else config.interaction.attack_level
-                )
-                school.attack_amount = school.attack_level * config.max_eval_score
-        else:
-            if len(given_strategies) != len(market.schools):
-                raise ValueError(
-                    f"Expected {len(market.schools)} strategies, got {len(given_strategies)}"
-                )
-            for school, (strat_name, attack_level) in zip(
-                market.schools, given_strategies, strict=True
-            ):
-                school.strategy = strat_name
-                school.attack_level = attack_level
-                school.attack_amount = attack_level * config.max_eval_score
+        active_policies = list(policies) if policies is not None else _default_policies(config)
+        if len(active_policies) != len(market.schools):
+            raise ValueError(
+                f"Expected {len(market.schools)} policies, got {len(active_policies)}"
+            )
+        for school, policy in zip(market.schools, active_policies, strict=True):
+            school.set_policy(policy)
 
         for year in range(config.num_years):
             market.iterate_once(year)
@@ -267,9 +274,14 @@ def find_equilibria(
 
     attack_levels: list[float] = [0.0 for _ in range(num_schools)]
 
-    def to_strategies(levels: list[float]) -> list[tuple[SchoolStrategy, float]]:
+    def to_policies(levels: list[float]) -> list[SchoolPolicy]:
         return [
-            ("truthful", lvl) if lvl == 0.0 else ("strategic", lvl)
+            TruthfulPolicy()
+            if lvl == 0.0
+            else ThresholdAttackPolicy(
+                attack_level=lvl,
+                cheap_bound=base_config.interaction.cheap_bound,
+            )
             for lvl in levels
         ]
 
@@ -299,9 +311,7 @@ def find_equilibria(
 
                 for rand_seed in selected_seeds:
                     run_cfg = replace(base_config, seed=int(rand_seed))
-                    res = Simulation(run_cfg).simulate(
-                        given_strategies=to_strategies(attack_levels)
-                    )
+                    res = Simulation(run_cfg).simulate(policies=to_policies(attack_levels))
 
                     records["round"].append(round_no)
                     records["deciding_agent"].append(agent_idx)

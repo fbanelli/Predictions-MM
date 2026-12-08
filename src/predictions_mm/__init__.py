@@ -16,6 +16,15 @@ from .matching import (
     serial_dictatorship,
 )
 from .model import Market, School, Student
+from .policy import (
+    BaselinePolicy,
+    BasePolicy,
+    MarketInfo,
+    SchoolObservation,
+    SchoolPolicy,
+    ThresholdAttackPolicy,
+    TruthfulPolicy,
+)
 from .recommender import predict_school_outcome, recommend_for_student
 from .simulation import (
     DEFAULT_SEEDS,
@@ -30,15 +39,22 @@ __all__ = [
     "ALL_STRATEGIES",
     "DEFAULT_SEEDS",
     "Attributes",
+    "BasePolicy",
+    "BaselinePolicy",
     "InteractionConfig",
     "Market",
+    "MarketInfo",
     "MatchingConfig",
     "RecommenderConfig",
     "School",
+    "SchoolObservation",
+    "SchoolPolicy",
     "Simulation",
     "SimulationConfig",
     "SimulationResult",
     "Student",
+    "ThresholdAttackPolicy",
+    "TruthfulPolicy",
     "boston_matching",
     "boston_same_lottery",
     "deferred_acceptance",

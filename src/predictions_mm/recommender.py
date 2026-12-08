@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from .attributes import Attributes
     from .config import SimulationConfig
     from .model import School
+    from .policy import HistorySnapshot
 
 
 def _predict_default(
@@ -39,9 +40,15 @@ def _predict_default(
     return closest_eval
 
 
-def _predict_perfect_info(st_attr: Attributes, school: School) -> float:
-    """Oracle prediction using the school's actual decision function and strategy."""
-    return float(school.decision(st_attr)[school.strategy][0])
+def _predict_perfect_info(
+    st_attr: Attributes,
+    school: School,
+    year_no: int,
+    public_history: HistorySnapshot,
+) -> float:
+    """Oracle prediction using the school's actual active policy."""
+    outcome, _cost = school.policy_outcome(st_attr, year_no=year_no, public_history=public_history)
+    return float(outcome)
 
 
 def _predict_knn(
@@ -139,13 +146,14 @@ def predict_school_outcome(
     config: SimulationConfig,
     year_no: int,
     rng: np.random.RandomState,
+    public_history: HistorySnapshot = (),
 ) -> float:
     """Predict expected graduation outcome for ``st_attr`` at ``school``."""
     rs = config.recommender.strategy
     if rs == "default":
         return _predict_default(st_attr, school, config, year_no)
     if rs == "perfect_info":
-        return _predict_perfect_info(st_attr, school)
+        return _predict_perfect_info(st_attr, school, year_no, public_history)
     if rs == "knn":
         return _predict_knn(st_attr, school, config, rng, optimised=False)
     if rs == "knn_plus":
@@ -162,9 +170,11 @@ def recommend_for_student(
     config: SimulationConfig,
     year_no: int,
     rng: np.random.RandomState,
+    public_history: HistorySnapshot | None = None,
 ) -> dict[int, float]:
     """Return noisy predicted outcomes for the top ``rec_size`` plus already-known schools."""
     noise = config.recommender.noise
+    hist: HistorySnapshot = () if public_history is None else public_history
 
     def add_noise(x: float) -> float:
         score = x + (rng.random() * 2.0 - 1.0) * noise
@@ -172,7 +182,10 @@ def recommend_for_student(
         return float(min(max(score, 0.0), config.max_eval_score) + epsilon)
 
     predicted = np.array(
-        [add_noise(predict_school_outcome(st_attr, s, config, year_no, rng)) for s in schools],
+        [
+            add_noise(predict_school_outcome(st_attr, s, config, year_no, rng, hist))
+            for s in schools
+        ],
         dtype=float,
     )
 

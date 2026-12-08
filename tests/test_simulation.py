@@ -11,6 +11,7 @@ from predictions_mm.config import (
     RecommenderConfig,
     SimulationConfig,
 )
+from predictions_mm.policy import BaselinePolicy, ThresholdAttackPolicy
 from predictions_mm.simulation import (
     Simulation,
     SimulationResult,
@@ -79,7 +80,7 @@ def test_simulation_empty_school_year_records_cleanly():
     assert empty_rows["average_student_score"].isna().all()
 
 
-def test_simulation_given_strategies():
+def test_simulation_given_policies():
     cfg = _small_config(
         num_schools=2,
         school_capacity=6,
@@ -87,7 +88,7 @@ def test_simulation_given_strategies():
         recommender=RecommenderConfig(history_years=2, rec_size=2, k=2),
     )
     res = Simulation(cfg).simulate(
-        given_strategies=[("baseline", 0.0), ("strategic", 0.5)]
+        policies=[BaselinePolicy(), ThresholdAttackPolicy(attack_level=0.5)]
     )
     assert res.schools["strategy"].tolist() == ["baseline", "strategic"]
     assert res.schools["attack_level"].tolist() == pytest.approx([0.0, 0.5])

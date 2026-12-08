@@ -72,6 +72,7 @@ class InteractionConfig:
     """Interacting stage: school cost structure, utility offset, and adversarial attacks."""
 
     cost_factor: float = 0.95
+    cost_exponent: float = 1.0
     negative_utility: bool = False
     baseline_outcome: BaselineOutcome = "min"
     cheap_bound: float | None = None
@@ -82,6 +83,8 @@ class InteractionConfig:
     def __post_init__(self) -> None:
         if self.cost_factor < 0.0:
             raise ValueError("cost_factor must be >= 0")
+        if self.cost_exponent <= 0.0:
+            raise ValueError("cost_exponent must be > 0")
         if self.baseline_outcome not in _VALID_BASELINES:
             raise ValueError(f"Unknown baseline_outcome: {self.baseline_outcome!r}")
         if self.cheap_bound is not None and self.cheap_bound < 0.0:

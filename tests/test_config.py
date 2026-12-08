@@ -83,6 +83,8 @@ def test_atts_by_distance_ordering():
         lambda: MatchingConfig(priority="unknown"),  # type: ignore[arg-type]
         lambda: MatchingConfig(mechanism="sd", priority="by_utility"),
         lambda: InteractionConfig(cost_factor=-0.1),
+        lambda: InteractionConfig(cost_exponent=0.0),
+        lambda: InteractionConfig(cost_exponent=-1.0),
         lambda: InteractionConfig(baseline_outcome="invalid"),  # type: ignore[arg-type]
         lambda: InteractionConfig(cheap_bound=-1.0),
         lambda: InteractionConfig(attack_level=1.5),
