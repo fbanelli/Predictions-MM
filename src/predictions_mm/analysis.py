@@ -25,22 +25,8 @@ STRATEGY_LABELS: dict[str, str] = {
 }
 
 
-def read_sims(no: int, path: str | Path = "Simulation_results") -> list[Simulation]:
-    """Load config metadata for ``no`` previously run simulations from ``path``."""
-    base_dir = Path(path)
-    all_sims: list[Simulation] = []
-    for n in range(no):
-        sim = Simulation(base_dir / f"config{n}.csv")
-        sim.read(load_results=False)
-        all_sims.append(sim)
-    return all_sims
-
-
 def _config_matches(sim: Simulation, fixed_pars: dict[str, Any]) -> bool:
-    if sim.config is None:
-        return False
-    cfg_dict = sim.config.to_dict(csv_keys=True)
-    return all(cfg_dict.get(k) == v for k, v in fixed_pars.items())
+    return all(getattr(sim.config, k, None) == v for k, v in fixed_pars.items())
 
 
 def collect_utility_dataframe(
@@ -55,8 +41,8 @@ def collect_utility_dataframe(
         if not _config_matches(sim, fixed):
             continue
         if sim.results is None:
-            sim.read(load_results=True)
-        assert sim.config is not None and sim.results is not None
+            sim.simulate()
+        assert sim.results is not None
 
         i_sch = sim.config.no_schools - 1
         comp_n = sim.config.no_schools * sim.config.school_capacity / sim.config.no_students
@@ -81,12 +67,12 @@ def collect_utility_dataframe(
 
 
 def read_best_response_data(
-    file_name: str | Path = "best_response.csv",
+    data: pd.DataFrame | str | Path,
     attribute_bins: list[list[int]] | None = None,
 ) -> list[tuple[float, float, int, float, float, list[float]]]:
-    """Extract the sequence of best-response states from a ``find_equilibria`` CSV."""
+    """Extract the sequence of best-response states from a ``find_equilibria`` DataFrame or CSV."""
     bins = attribute_bins if attribute_bins is not None else [[0], [1, 2, 3, 4, 5]]
-    df = pd.read_csv(file_name)
+    df = data if isinstance(data, pd.DataFrame) else pd.read_csv(data)
 
     def welfare_by_bin(df_cur: pd.DataFrame) -> list[float]:
         return [
@@ -160,12 +146,12 @@ def plot_utility_comparison(
 
 
 def plot_best_response(
-    file_name: str | Path = "best_response.csv",
+    data: pd.DataFrame | str | Path,
     *,
     show: bool = True,
 ) -> plt.Figure:
     """Plot the 2D utility trajectory along the best-response path."""
-    results = read_best_response_data(file_name)
+    results = read_best_response_data(data)
     fig, ax = plt.subplots(1, figsize=(5.0, 2.4))
     colors = ["#437CDF", "#70AD47", "black"]
 

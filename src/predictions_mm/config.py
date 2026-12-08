@@ -1,79 +1,58 @@
-"""Configuration dataclass and CSV I/O for market simulations."""
+"""Configuration dataclass for market simulations."""
 
 from __future__ import annotations
 
-import csv
-from dataclasses import dataclass, field, fields
-from pathlib import Path
-from typing import Any
+from dataclasses import dataclass, field
 
 from .attributes import Attributes
 
 ALL_STRATEGIES: tuple[str, ...] = ("standard", "best_for_student", "best_for_cheap")
-
-# Mapping between CSV parameter names and dataclass field names where they differ
-_CSV_TO_FIELD: dict[str, str] = {"misbehaviour_%": "misbehaviour_pct"}
-_FIELD_TO_CSV: dict[str, str] = {v: k for k, v in _CSV_TO_FIELD.items()}
-
-_INT_FIELDS: frozenset[str] = frozenset(
-    {
-        "no_eval_attributes",
-        "scale_eval_attributes",
-        "no_schools",
-        "school_capacity",
-        "no_years_rs",
-        "no_known_schools",
-        "no_students",
-        "rec_size",
-        "random_seed_no",
-        "no_years",
-        "k",
-    }
-)
-
-_FLOAT_FIELDS: frozenset[str] = frozenset(
-    {
-        "mu",
-        "sigma",
-        "student_obs_noise",
-        "alpha",
-        "misbehaviour_pct",
-        "rs_obs_noise",
-        "recommendation_weight",
-        "cheap_bound",
-    }
-)
 
 
 @dataclass
 class SimulationConfig:
     """All parameters controlling a single school-choice market simulation."""
 
+    # Evaluation attributes (e.g. math score, English score)
     no_eval_attributes: int = 1
-    scale_eval_attributes: int = 5
-    no_schools: int = 10
+    scale_eval_attributes: int = 5  # ratings in [0, scale_eval_attributes]
+    eval_criteria: str = "sum"  # how evaluation criteria aggregate into a score
+
+    # Student attribute distribution (normal, rounded & clipped to scale)
     mu: float = 1.0
     sigma: float = 3.0
+
+    # Market size & capacity
+    no_schools: int = 10
     school_capacity: int = 20
-    no_years_rs: int = 3
-    eval_criteria: str = "sum"
     no_students: int = 200
+    no_years: int = 100
+
+    # Initial student awareness & observation noise
     no_known_schools: int = 1
     student_obs_noise: float = 0.05
-    k: int = 1
-    recommendation_strategy: str = "KNN"
+
+    # Recommender system settings
+    no_years_rs: int = 3
+    k: int = 1  # neighbours for KNN / KNN+
+    recommendation_strategy: str = "KNN"  # KNN, KNN+, default, perfect_info, default_old
     rec_size: int = 10
     rs_obs_noise: float = 0.0005
-    recommendation_weight: float = 1.0
+    recommendation_weight: float = 1.0  # weight in [0, 1] placed on RS vs direct observation
+
+    # Matching mechanism: <SD|Boston|DA>-<random|by_result|by_utility> or Boston_same_lottery
     matching_algorithm: str = "DA-random"
-    alpha: float = 0.95
-    cheap_bound: float = -1.0
-    misbehaviour_pct: float = 0.04
+
+    # School utility & strategic behaviour
+    alpha: float = 0.95  # fraction of extra student improvement incurred as school cost
+    cheap_bound: float = -1.0  # -1 = adaptive from student distribution; >= 0 = fixed threshold
+    misbehaviour_pct: float = 0.04  # fraction of max score withheld from expensive students
     market_structure: str = "all-best_for_student-one-best_for_cheap"
-    school_attribute_values: str = "all_max"
-    utility_composition: str = "pos_min"
+    school_attribute_values: str = "all_max"  # all_max or random
+    utility_composition: str = "pos_min"  # pos_min, pos_average, neg_min, neg_average
+
+    # Reproducibility
     random_seed_no: int = 297
-    no_years: int = 100
 
     # Derived lookup tables populated in __post_init__
     all_attr_types: list[Attributes] = field(init=False, repr=False, compare=False)
@@ -128,57 +107,6 @@ class SimulationConfig:
     def standard_utility_mode(self) -> str:
         """'min' or 'average'."""
         return self.utility_composition[4:]
-
-    @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> SimulationConfig:
-        """Build a SimulationConfig from a mapping (accepts CSV keys like ``misbehaviour_%``)."""
-        valid_fields = {f.name for f in fields(cls) if f.init}
-        kwargs: dict[str, Any] = {}
-        for key, value in raw.items():
-            field_name = _CSV_TO_FIELD.get(key.strip(), key.strip())
-            if field_name not in valid_fields:
-                continue
-            if field_name in _INT_FIELDS:
-                kwargs[field_name] = int(value)
-            elif field_name in _FLOAT_FIELDS:
-                kwargs[field_name] = float(value)
-            else:
-                kwargs[field_name] = str(value).strip()
-        return cls(**kwargs)
-
-    @classmethod
-    def from_csv(cls, path: str | Path) -> SimulationConfig:
-        """Load simulation parameters from a two-column (or annotated) CSV file."""
-        raw: dict[str, Any] = {}
-        with Path(path).open(mode="r", encoding="utf-8", newline="") as infile:
-            reader = csv.reader(infile)
-            for row in reader:
-                if len(row) < 2:
-                    continue
-                key = row[0].strip()
-                if not key or key.lower() == "variable name":
-                    continue
-                raw[key] = row[1].strip()
-        return cls.from_dict(raw)
-
-    def to_dict(self, *, csv_keys: bool = True) -> dict[str, Any]:
-        """Serialize configurable parameters to a plain dictionary."""
-        result: dict[str, Any] = {}
-        for f in fields(self):
-            if not f.init:
-                continue
-            key = _FIELD_TO_CSV.get(f.name, f.name) if csv_keys else f.name
-            result[key] = getattr(self, f.name)
-        return result
-
-    def to_csv(self, path: str | Path) -> None:
-        """Write configuration parameters to a CSV file readable by ``from_csv``."""
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open(mode="w", encoding="utf-8", newline="") as outfile:
-            writer = csv.writer(outfile)
-            for key, value in self.to_dict(csv_keys=True).items():
-                writer.writerow([key, value])
 
 
 def _build_atts_by_distance(

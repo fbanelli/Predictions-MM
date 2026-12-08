@@ -26,43 +26,42 @@ uv run ruff check src tests
 ```python
 from predictions_mm import Simulation, SimulationConfig
 
-# From the default config.csv
-sim = Simulation("config.csv")
-results = sim.simulate()
+# Default configuration
+results = Simulation().simulate()
 
-# Or programmatically via SimulationConfig
+# Custom configuration
 cfg = SimulationConfig(no_schools=10, matching_algorithm="DA-random", no_years=50)
-results = Simulation(config=cfg).simulate()
+results = Simulation(cfg).simulate()
 ```
 
-### Batch experiments
+### Parameter sweeps
 
 ```python
-from predictions_mm import configs_ve, generate_config_csvs, run_sims
+from predictions_mm import paper_experiment_configs, run_experiments
+from predictions_mm.analysis import collect_utility_dataframe
 
-base, changing, var_lists = configs_ve()
-generate_config_csvs(base, changing, var_lists, path="Simulation_results", no_folders=1)
-run_sims("Simulation_results/file_names1.txt")
+configs = paper_experiment_configs(seeds=(97, 9301))
+sims = run_experiments(configs)
+df = collect_utility_dataframe(sims)
 ```
 
 ### Best-response equilibrium analysis
 
 ```python
-from predictions_mm import find_equilibria
+from predictions_mm import SimulationConfig, find_equilibria
 
-df = find_equilibria(granularity_level=0.25, file_name="config.csv")
+df = find_equilibria(config=SimulationConfig(), granularity_level=0.25)
 ```
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `config.csv` | Default simulation parameters with descriptions |
-| `src/predictions_mm/config.py` | `SimulationConfig` dataclass, CSV I/O, validation, and attribute distance tables |
+| `src/predictions_mm/config.py` | `SimulationConfig` dataclass, validation, and attribute distance tables |
 | `src/predictions_mm/attributes.py` | `Attributes` value object for student and school evaluation criteria |
 | `src/predictions_mm/model.py` | `Student`, `School`, and `Market` entities |
 | `src/predictions_mm/recommender.py` | Recommender strategies (`KNN`, `KNN+`, `default`, `perfect_info`, `default_old`) |
 | `src/predictions_mm/matching.py` | Matching mechanisms (`SD`, `Boston`, `DA`, `Boston_same_lottery`) |
-| `src/predictions_mm/simulation.py` | `Simulation`, batch runners, `find_equilibria`, and experiment grid generation |
+| `src/predictions_mm/simulation.py` | `Simulation`, `run_experiments`, `paper_experiment_configs`, and `find_equilibria` |
 | `src/predictions_mm/analysis.py` | Result aggregation and plotting utilities |
 | `tests/` | `pytest` unit and integration tests |

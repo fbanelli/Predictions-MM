@@ -1,20 +1,17 @@
-"""End-to-end tests for Simulation, batch runners, equilibrium search, and analysis."""
+"""End-to-end tests for Simulation, experiment sweeps, equilibrium search, and analysis."""
 
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 
-from predictions_mm.analysis import collect_utility_dataframe, read_best_response_data, read_sims
+from predictions_mm.analysis import collect_utility_dataframe, read_best_response_data
 from predictions_mm.config import SimulationConfig
 from predictions_mm.simulation import (
     Simulation,
-    configs_ve,
     find_equilibria,
-    generate_config_csvs,
-    run_sim,
-    run_sims,
+    paper_experiment_configs,
+    run_experiments,
 )
 
 
@@ -39,8 +36,8 @@ def test_simulation_reproducibility_and_no_global_rng_mutation():
 
     np.random.seed(999)
     cfg = _small_config()
-    res1 = Simulation(config=cfg).simulate()
-    res2 = Simulation(config=cfg).simulate()
+    res1 = Simulation(cfg).simulate()
+    res2 = Simulation(cfg).simulate()
     actual_next = np.random.random()
 
     assert actual_next == pytest.approx(expected_next)
@@ -51,52 +48,35 @@ def test_simulation_reproducibility_and_no_global_rng_mutation():
 
 def test_simulation_given_strategies():
     cfg = _small_config(no_schools=2, school_capacity=6, no_students=12, rec_size=2)
-    res = Simulation(config=cfg).simulate(
+    res = Simulation(cfg).simulate(
         given_strategies=[("standard", 0.0), ("best_for_cheap", 0.5)]
     )
     assert res["strategy"].tolist() == ["standard", "best_for_cheap"]
 
 
-def test_generate_and_run_batch_sims(tmp_path: Path):
-    base = _small_config().to_dict(csv_keys=True)
-    changing = {0: [[11], [22]], 1: [["DA-random"], ["SD-random"]]}
-    var_lists = [["random_seed_no"], ["matching_algorithm"]]
-
-    total = generate_config_csvs(base, changing, var_lists, path=tmp_path, no_folders=2)
-    assert total == 4
-
-    saved1 = run_sims(tmp_path / "file_names1.txt")
-    saved2 = run_sims(tmp_path / "file_names2.txt")
-    assert len(saved1) + len(saved2) == 4
-    for p in saved1 + saved2:
-        assert p.exists()
-
-    sims = read_sims(total, path=tmp_path)
+def test_run_experiments_and_collect_utility():
+    configs = [
+        _small_config(random_seed_no=11, matching_algorithm="DA-random"),
+        _small_config(random_seed_no=22, matching_algorithm="DA-random"),
+        _small_config(random_seed_no=11, matching_algorithm="SD-random"),
+        _small_config(random_seed_no=22, matching_algorithm="SD-random"),
+    ]
+    sims = run_experiments(configs)
     assert len(sims) == 4
     df = collect_utility_dataframe(sims)
     assert len(df) == 4
     assert set(df["Matching algorithm"]) == {"DA", "RSD"}
 
-
-def test_run_sim_single_file(tmp_path: Path):
-    cfg_path = tmp_path / "config7.csv"
-    _small_config().to_csv(cfg_path)
-    out = run_sim(cfg_path)
-    assert out == tmp_path / "run7.csv"
-    assert out.exists()
-    loaded = pd.read_csv(out)
-    assert len(loaded) == 3
+    filtered = collect_utility_dataframe(sims, fixed_pars={"matching_algorithm": "DA-random"})
+    assert len(filtered) == 2
 
 
-def test_find_equilibria_and_analysis(tmp_path: Path):
-    cfg_path = tmp_path / "config0.csv"
-    _small_config(no_schools=2, school_capacity=6, no_students=12, rec_size=2, no_years=4).to_csv(
-        cfg_path
-    )
-    out_csv = tmp_path / "best_response0.csv"
+def test_find_equilibria_in_memory_and_csv(tmp_path: Path):
+    cfg = _small_config(no_schools=2, school_capacity=6, no_students=12, rec_size=2, no_years=4)
+    out_csv = tmp_path / "best_response.csv"
     df = find_equilibria(
+        config=cfg,
         granularity_level=0.5,
-        file_name=cfg_path,
         no_seeds=2,
         output_path=out_csv,
     )
@@ -108,11 +88,14 @@ def test_find_equilibria_and_analysis(tmp_path: Path):
     for _, grp in df.groupby("round"):
         assert int(grp["best_str"].sum()) == 2
 
-    trajectory = read_best_response_data(out_csv)
-    assert len(trajectory) >= 1
+    trajectory_from_df = read_best_response_data(df)
+    trajectory_from_csv = read_best_response_data(out_csv)
+    assert len(trajectory_from_df) >= 1
+    assert len(trajectory_from_df) == len(trajectory_from_csv)
 
 
-def test_configs_ve_structure():
-    base, changing, var_lists = configs_ve()
-    assert len(changing) == len(var_lists)
-    assert "no_years" in base
+def test_paper_experiment_configs():
+    cfgs = paper_experiment_configs(seeds=(97,))
+    # 1 seed * 3 (mu, sigma) * 4 algs * 2 utility * 3 caps * 2 structures * 3 rs_noise * 2 weights
+    assert len(cfgs) == 3 * 4 * 2 * 3 * 2 * 3 * 2
+    assert all(isinstance(c, SimulationConfig) for c in cfgs)

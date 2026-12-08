@@ -14,11 +14,9 @@ from .recommender import predict_school_outcome, recommend_for_student
 from .simulation import (
     DEFAULT_SEEDS,
     Simulation,
-    configs_ve,
     find_equilibria,
-    generate_config_csvs,
-    run_sim,
-    run_sims,
+    paper_experiment_configs,
+    run_experiments,
 )
 
 __all__ = [
@@ -32,14 +30,12 @@ __all__ = [
     "Student",
     "boston_matching",
     "boston_same_lottery",
-    "configs_ve",
     "deferred_acceptance",
     "find_equilibria",
-    "generate_config_csvs",
+    "paper_experiment_configs",
     "predict_school_outcome",
     "recommend_for_student",
+    "run_experiments",
     "run_matching",
-    "run_sim",
-    "run_sims",
     "serial_dictatorship",
 ]
