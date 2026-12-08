@@ -10,13 +10,10 @@ import numpy as np
 class Attributes:
     """Discrete evaluation attributes for a student or school."""
 
-    def __init__(
-        self,
-        eval_values: np.ndarray | list[float] | tuple[float, ...],
-        eval_criteria: str = "sum",
-    ) -> None:
-        self.eval: np.ndarray = np.asarray(eval_values, dtype=float)
-        self.eval_criteria = eval_criteria
+    def __init__(self, eval_values: np.ndarray | list[float] | tuple[float, ...]) -> None:
+        arr = np.array(eval_values, dtype=float, copy=True)
+        arr.flags.writeable = False
+        self.eval: np.ndarray = arr
 
     def __repr__(self) -> str:
         return f"Attributes({self.eval.tolist()!r})"
@@ -60,42 +57,34 @@ class Attributes:
         return float(np.maximum(school_attr.eval - self.eval, 0.0).sum())
 
     def eval_score(self) -> float:
-        """Aggregate evaluation criteria into a scalar score."""
-        if self.eval_criteria == "sum":
-            return float(np.sum(self.eval))
-        raise ValueError(f"Unsupported eval_criteria: {self.eval_criteria!r}")
+        """Aggregate evaluation criteria into a scalar score (sum)."""
+        return float(np.sum(self.eval))
 
     @classmethod
-    def zeros(cls, no_eval_attributes: int, eval_criteria: str = "sum") -> Attributes:
-        return cls(np.zeros(no_eval_attributes, dtype=float), eval_criteria=eval_criteria)
+    def zeros(cls, num_attributes: int) -> Attributes:
+        return cls(np.zeros(num_attributes, dtype=float))
 
     @classmethod
     def sample(
         cls,
-        no_eval_attributes: int,
-        scale_eval_attributes: int,
+        num_attributes: int,
+        attribute_scale: int,
         mu: float,
         sigma: float,
         rng: np.random.RandomState,
-        eval_criteria: str = "sum",
     ) -> Attributes:
         """Sample normally distributed attributes, rounded and clipped to ``[0, scale]``."""
-        raw = rng.normal(mu, sigma, no_eval_attributes)
+        raw = rng.normal(mu, sigma, num_attributes)
         ratings = np.array(
-            [min(max(round(float(x)), 0), scale_eval_attributes) for x in raw],
+            [min(max(round(float(x)), 0), attribute_scale) for x in raw],
             dtype=float,
         )
-        return cls(ratings, eval_criteria=eval_criteria)
+        return cls(ratings)
 
     @classmethod
-    def all_combinations(
-        cls,
-        no_eval_attributes: int,
-        scale_eval_attributes: int,
-        eval_criteria: str = "sum",
-    ) -> list[Attributes]:
+    def all_combinations(cls, num_attributes: int, attribute_scale: int) -> tuple[Attributes, ...]:
         """Return all possible discrete attribute combinations in lexicographic order."""
-        return [
-            cls(np.array(vals, dtype=float), eval_criteria=eval_criteria)
-            for vals in product(range(scale_eval_attributes + 1), repeat=no_eval_attributes)
-        ]
+        return tuple(
+            cls(np.array(vals, dtype=float))
+            for vals in product(range(attribute_scale + 1), repeat=num_attributes)
+        )

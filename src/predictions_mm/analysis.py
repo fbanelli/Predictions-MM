@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,56 +11,76 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
-from .simulation import Simulation
+from .config import MatchingConfig, SimulationConfig
+from .simulation import Simulation, SimulationResult
 
-MATCHING_LABELS: dict[str, str] = {
-    "SD-random": "RSD",
-    "Boston-random": "Boston",
-    "DA-random": "DA",
-    "SD-by_result": "SD",
+MATCHING_LABELS: dict[tuple[str, str], str] = {
+    ("sd", "random"): "RSD",
+    ("boston", "random"): "Boston",
+    ("da", "random"): "DA",
+    ("sd", "by_result"): "SD",
 }
 
 STRATEGY_LABELS: dict[str, str] = {
-    "best_for_cheap": "Strategic",
-    "best_for_student": "Truthful",
+    "strategic": "Strategic",
+    "truthful": "Truthful",
+    "baseline": "Baseline",
 }
 
 
-def _config_matches(sim: Simulation, fixed_pars: dict[str, Any]) -> bool:
-    return all(getattr(sim.config, k, None) == v for k, v in fixed_pars.items())
+def _matching_label(matching: MatchingConfig) -> str:
+    return MATCHING_LABELS.get(
+        (matching.mechanism, matching.priority),
+        f"{matching.mechanism}-{matching.priority}",
+    )
+
+
+def _config_matches(config: SimulationConfig, fixed_pars: dict[str, Any]) -> bool:
+    for key, expected in fixed_pars.items():
+        obj: Any = config
+        for attr in key.split("."):
+            obj = getattr(obj, attr, None)
+            if obj is None:
+                break
+        if obj != expected:
+            return False
+    return True
+
+
+def _to_result(item: SimulationResult | Simulation) -> SimulationResult:
+    if isinstance(item, SimulationResult):
+        return item
+    if item.results is None:
+        return item.simulate()
+    return item.results
 
 
 def collect_utility_dataframe(
-    sims: list[Simulation],
+    runs: Sequence[SimulationResult | Simulation],
     fixed_pars: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """Collect last-school utility and metadata across matching simulations into a DataFrame."""
+    """Collect last-school utility and metadata across matching runs into a tidy DataFrame."""
     fixed = fixed_pars or {}
     rows: list[dict[str, Any]] = []
 
-    for sim in sims:
-        if not _config_matches(sim, fixed):
+    for item in runs:
+        if not _config_matches(item.config, fixed):
             continue
-        if sim.results is None:
-            sim.simulate()
-        assert sim.results is not None
-
-        i_sch = sim.config.no_schools - 1
-        comp_n = sim.config.no_schools * sim.config.school_capacity / sim.config.no_students
+        res = _to_result(item)
+        cfg = res.config
+        i_sch = cfg.num_schools - 1
+        comp_n = cfg.num_schools * cfg.school_capacity / cfg.num_students
+        strat = str(res.schools["strategy"].iloc[i_sch])
         rows.append(
             {
-                "Matching algorithm": MATCHING_LABELS.get(
-                    sim.config.matching_algorithm, sim.config.matching_algorithm
-                ),
-                "Average utility": sim.results["utility"].iloc[i_sch],
-                "Interaction": STRATEGY_LABELS.get(
-                    sim.results["strategy"].iloc[i_sch], sim.results["strategy"].iloc[i_sch]
-                ),
-                "utility_sign": sim.config.utility_sign,
-                "mu": sim.config.mu,
-                "sigma": sim.config.sigma,
+                "Matching algorithm": _matching_label(cfg.matching),
+                "Average utility": float(res.schools["utility"].iloc[i_sch]),
+                "Interaction": STRATEGY_LABELS.get(strat, strat),
+                "negative_utility": cfg.interaction.negative_utility,
+                "student_mu": cfg.student_mu,
+                "student_sigma": cfg.student_sigma,
                 "competition": comp_n,
-                "seed": sim.config.random_seed_no,
+                "seed": cfg.seed,
             }
         )
 
@@ -81,9 +102,9 @@ def read_best_response_data(
         ]
 
     results: list[tuple[float, float, int, float, float, list[float]]] = []
-    no_rounds = int(df["round"].max())
+    num_rounds = int(df["round"].max())
 
-    for r in range(no_rounds + 1):
+    for r in range(num_rounds + 1):
         if r == 0:
             df_orig = df[(df["round"] == 1) & (df["strategy"] == 0)]
             u0 = float(df_orig["utility_0"].mean())
@@ -107,24 +128,24 @@ def read_best_response_data(
 
 
 def plot_utility_comparison(
-    sims: list[Simulation],
+    runs: Sequence[SimulationResult | Simulation],
     fixed_pars: dict[str, Any] | None = None,
     *,
     show: bool = True,
 ) -> plt.Figure:
     """Compare Truthful vs. Strategic utility across matching algorithms for pos/neg utility."""
-    df = collect_utility_dataframe(sims, fixed_pars=fixed_pars)
+    df = collect_utility_dataframe(runs, fixed_pars=fixed_pars)
     sns.set_theme(font_scale=1.1)
     fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.0))
     palette = sns.color_palette(["#437CDF", "#70AD47"])
 
-    for ax, sign, title in zip(
+    for ax, is_neg, title in zip(
         axes,
-        ("pos", "neg"),
+        (False, True),
         ("Positive utility", "Negative utility"),
         strict=True,
     ):
-        subset = df[df["utility_sign"] == sign].drop_duplicates()
+        subset = df[df["negative_utility"] == is_neg].drop_duplicates()
         if not subset.empty:
             sns.barplot(
                 x="Matching algorithm",

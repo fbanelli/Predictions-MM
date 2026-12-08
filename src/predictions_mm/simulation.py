@@ -1,9 +1,9 @@
-"""Simulation runner, experiment sweeps, and best-response equilibrium search."""
+"""Simulation runner, tidy results container, experiment sweeps, and equilibrium search."""
 
 from __future__ import annotations
 
 import itertools
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +12,13 @@ import numpy as np
 import pandas as pd
 
 from .attributes import Attributes
-from .config import SimulationConfig
+from .config import (
+    InteractionConfig,
+    MatchingConfig,
+    RecommenderConfig,
+    SchoolStrategy,
+    SimulationConfig,
+)
 from .model import Market
 
 DEFAULT_SEEDS: tuple[int, ...] = (
@@ -20,72 +26,116 @@ DEFAULT_SEEDS: tuple[int, ...] = (
     2700, 9358, 3794, 8381, 962, 9570, 8114, 9371, 9455, 7397,
 )
 
+_WELFARE_BY_TYPE_COLS = ["year", "school_id", "attr_id", "attr_score", "outcome", "count"]
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    """Tidy outputs of a single market simulation.
+
+    Attributes
+    ----------
+    config:
+        The ``SimulationConfig`` used for this run.
+    schools:
+        One row per school: ``school_id``, ``strategy``, ``attack_level``,
+        ``attributes``, ``utility``, ``final_prestige``.
+    yearly:
+        One row per ``(year, school_id)``: ``year``, ``school_id``, ``strategy``,
+        ``num_students``, ``welfare``, ``mean_welfare``, ``utility_baseline``,
+        ``utility_truthful``, ``utility_strategic``, ``average_student_score``.
+    welfare_by_type:
+        One row per ``(year, school_id, attr_id)`` observed: ``year``, ``school_id``,
+        ``attr_id``, ``attr_score``, ``outcome``, ``count``.
+    """
+
+    config: SimulationConfig
+    schools: pd.DataFrame
+    yearly: pd.DataFrame
+    welfare_by_type: pd.DataFrame
+
 
 class Simulation:
     """Runs a single market simulation from a ``SimulationConfig``."""
 
     def __init__(self, config: SimulationConfig | None = None) -> None:
         self.config: SimulationConfig = config if config is not None else SimulationConfig()
-        self.results: pd.DataFrame | None = None
+        self.results: SimulationResult | None = None
 
     def simulate(
         self,
-        given_strategies: list[tuple[str, float]] | None = None,
-    ) -> pd.DataFrame:
-        """Run the simulation and return the per-school results DataFrame.
+        given_strategies: list[tuple[SchoolStrategy, float]] | None = None,
+    ) -> SimulationResult:
+        """Run the simulation and return a tidy ``SimulationResult``.
 
         Parameters
         ----------
         given_strategies:
-            Optional list of ``(strategy_name, misbehaviour_pct)`` pairs, one per school.
-            When omitted, school strategies are parsed from ``config.market_structure``.
+            Optional list of ``(strategy, attack_level)`` pairs, one per school.
+            When omitted, the last ``config.interaction.num_strategic_schools``
+            schools play ``"strategic"`` and the rest play ``"truthful"``.
         """
         config = self.config
-        rng = np.random.RandomState(config.random_seed_no)
+        rng = np.random.RandomState(config.seed)
         market = Market(config, rng=rng)
         market.generate()
 
         if not given_strategies:
-            parts = config.market_structure.split("-")
-            for school in market.schools:
-                school.strategy = parts[1]
-            if len(parts) > 2:
-                market.schools[-1].strategy = parts[3]
+            num_truthful = len(market.schools) - config.interaction.num_strategic_schools
+            for idx, school in enumerate(market.schools):
+                school.strategy = "truthful" if idx < num_truthful else "strategic"
+                school.attack_level = (
+                    0.0 if school.strategy != "strategic" else config.interaction.attack_level
+                )
+                school.attack_amount = school.attack_level * config.max_eval_score
         else:
             if len(given_strategies) != len(market.schools):
                 raise ValueError(
                     f"Expected {len(market.schools)} strategies, got {len(given_strategies)}"
                 )
-            for school, (strat_name, misbehaviour_pct) in zip(
+            for school, (strat_name, attack_level) in zip(
                 market.schools, given_strategies, strict=True
             ):
                 school.strategy = strat_name
-                school.misbehaviour_amount = misbehaviour_pct * config.max_eval_score
+                school.attack_level = attack_level
+                school.attack_amount = attack_level * config.max_eval_score
 
-        for year in range(config.no_years):
+        for year in range(config.num_years):
             market.iterate_once(year)
 
-        res_keys = ["attributes", "strategy", "utility", "welfare", "average_student"]
-        res_keys.extend(f"welfare{a.id()}" for a in config.all_attr_types)
-        res_keys.extend(f"utility_strategy_{strat}" for strat in config.all_strategies)
-        sim_results: dict[str, list[Any]] = {k: [] for k in res_keys}
+        schools_df = pd.DataFrame(
+            [
+                {
+                    "school_id": s.id,
+                    "strategy": s.strategy,
+                    "attack_level": s.attack_level,
+                    "attributes": tuple(s.attr.eval.tolist()),
+                    "utility": s.utility,
+                    "final_prestige": s.prestige,
+                }
+                for s in market.schools
+            ]
+        )
 
-        for school in market.schools:
-            sim_results["attributes"].append(school.attr.eval)
-            sim_results["strategy"].append(school.strategy)
-            sim_results["utility"].append(school.utility)
-            for strat in school.all_strategies:
-                sim_results[f"utility_strategy_{strat}"].append(
-                    school.stats[f"utility_strategy_{strat}"]
-                )
-            sim_results["welfare"].append(school.stats["welfare"])
-            sim_results["average_student"].append(school.stats["average_student"])
-            for attr_type in config.all_attr_types:
-                sim_results[f"welfare{attr_type.id()}"].append(
-                    school.stats[f"welfare{attr_type.id()}"]
-                )
+        yearly_rows = [row for s in market.schools for row in s.yearly_records]
+        yearly_df = pd.DataFrame(yearly_rows).sort_values(
+            ["year", "school_id"], ignore_index=True
+        )
 
-        self.results = pd.DataFrame(data=sim_results)
+        wbt_rows = [row for s in market.schools for row in s.welfare_by_type_records]
+        if wbt_rows:
+            welfare_by_type_df = pd.DataFrame(wbt_rows).sort_values(
+                ["year", "school_id", "attr_id"], ignore_index=True
+            )
+        else:
+            welfare_by_type_df = pd.DataFrame(columns=_WELFARE_BY_TYPE_COLS)
+
+        self.results = SimulationResult(
+            config=config,
+            schools=schools_df,
+            yearly=yearly_df,
+            welfare_by_type=welfare_by_type_df,
+        )
         return self.results
 
     def plot_eval_attribute_distribution(
@@ -94,15 +144,14 @@ class Simulation:
         rng: np.random.RandomState | None = None,
     ) -> plt.Axes:
         """Sample ``n`` student attributes and plot a histogram of their evaluation scores."""
-        gen = rng if rng is not None else np.random.RandomState(self.config.random_seed_no)
+        gen = rng if rng is not None else np.random.RandomState(self.config.seed)
         scores = [
             Attributes.sample(
-                self.config.no_eval_attributes,
-                self.config.scale_eval_attributes,
-                self.config.mu,
-                self.config.sigma,
+                self.config.num_attributes,
+                self.config.attribute_scale,
+                self.config.student_mu,
+                self.config.student_sigma,
                 gen,
-                eval_criteria=self.config.eval_criteria,
             ).eval_score()
             for _ in range(n)
         ]
@@ -111,14 +160,9 @@ class Simulation:
         return ax
 
 
-def run_experiments(configs: list[SimulationConfig]) -> list[Simulation]:
-    """Run a batch of simulations in memory and return the completed ``Simulation`` objects."""
-    sims: list[Simulation] = []
-    for cfg in configs:
-        sim = Simulation(cfg)
-        sim.simulate()
-        sims.append(sim)
-    return sims
+def run_experiments(configs: list[SimulationConfig]) -> list[SimulationResult]:
+    """Run a batch of simulations in memory and return their ``SimulationResult`` objects."""
+    return [Simulation(cfg).simulate() for cfg in configs]
 
 
 def paper_experiment_configs(
@@ -126,31 +170,27 @@ def paper_experiment_configs(
 ) -> list[SimulationConfig]:
     """Build the parameter sweep of ``SimulationConfig`` instances from the paper."""
     base = SimulationConfig(
-        no_eval_attributes=1,
-        scale_eval_attributes=5,
-        eval_criteria="sum",
-        cheap_bound=-1.0,
-        no_known_schools=1,
-        school_attribute_values="all_max",
-        no_years=100,
-        recommendation_strategy="KNN",
+        num_attributes=1,
+        attribute_scale=5,
+        num_known_schools=1,
+        num_years=100,
         student_obs_noise=0.05,
-        no_years_rs=3,
-        alpha=0.95,
-        misbehaviour_pct=0.04,
-        k=3,
     )
+
+    matching_options = [
+        MatchingConfig(mechanism="sd", priority="random"),
+        MatchingConfig(mechanism="boston", priority="random"),
+        MatchingConfig(mechanism="da", priority="random"),
+        MatchingConfig(mechanism="sd", priority="by_result"),
+    ]
 
     grid = itertools.product(
         seeds,
         [(3.2, 3.0), (3.2, 0.65), (1.0, 3.0)],
-        ["SD-random", "Boston-random", "DA-random", "SD-by_result"],
-        ["pos_min", "neg_min"],
+        matching_options,
+        [False, True],
         [(10, 20, 200, 10), (10, 5, 200, 10), (10, 80, 200, 10)],
-        [
-            "all-best_for_student-one-best_for_cheap",
-            "all-best_for_student-one-best_for_student",
-        ],
+        [1, 0],
         [0.0005, 0.5, 1.5],
         [1.0, 0.5],
     )
@@ -158,28 +198,40 @@ def paper_experiment_configs(
     return [
         replace(
             base,
-            random_seed_no=seed,
-            mu=mu,
-            sigma=sigma,
-            matching_algorithm=alg,
-            utility_composition=util,
-            no_schools=no_schools,
+            seed=seed,
+            student_mu=mu,
+            student_sigma=sigma,
+            num_schools=num_schools,
             school_capacity=cap,
-            no_students=no_students,
-            rec_size=rec_size,
-            market_structure=structure,
-            rs_obs_noise=rs_noise,
-            recommendation_weight=rec_weight,
+            num_students=num_students,
+            matching=matching_cfg,
+            recommender=RecommenderConfig(
+                strategy="knn",
+                history_years=3,
+                k=3,
+                rec_size=rec_size,
+                noise=rs_noise,
+                trust=trust,
+            ),
+            interaction=InteractionConfig(
+                cost_factor=0.95,
+                negative_utility=neg_util,
+                baseline_outcome="min",
+                cheap_bound=None,
+                attack_level=0.04,
+                num_strategic_schools=num_strategic,
+                school_attributes="all_max",
+            ),
         )
         for (
             seed,
             (mu, sigma),
-            alg,
-            util,
-            (no_schools, cap, no_students, rec_size),
-            structure,
+            matching_cfg,
+            neg_util,
+            (num_schools, cap, num_students, rec_size),
+            num_strategic,
             rs_noise,
-            rec_weight,
+            trust,
         ) in grid
     ]
 
@@ -187,21 +239,21 @@ def paper_experiment_configs(
 def find_equilibria(
     config: SimulationConfig | None = None,
     granularity_level: float = 0.1,
-    no_seeds: int = 20,
+    num_seeds: int = 20,
     output_path: str | Path | None = None,
     seeds: tuple[int, ...] = DEFAULT_SEEDS,
 ) -> pd.DataFrame:
-    """Best-response dynamics over school misbehaviour levels.
+    """Best-response dynamics over school attack levels ``l in [0, 1]``.
 
-    Each school in turn tests all misbehaviour levels in ``[0, 1]`` at step
-    ``granularity_level`` across ``no_seeds`` random seeds and adopts a strictly
+    Each school in turn tests all attack levels in ``[0, 1]`` at step
+    ``granularity_level`` across ``num_seeds`` random seeds and adopts a strictly
     better level (beyond combined standard deviations) if one exists.
     """
     base_config = config if config is not None else SimulationConfig()
-    no_schools = base_config.no_schools
+    num_schools = base_config.num_schools
 
     cols = ["round", "deciding_agent", "strategy", "seed", "best_str", "welfare"]
-    cols.extend(f"utility_{s}" for s in range(no_schools))
+    cols.extend(f"utility_{s}" for s in range(num_schools))
     cols.extend(f"welfare{a.id()}" for a in base_config.all_attr_types)
     records: dict[str, list[Any]] = {c: [] for c in cols}
 
@@ -213,70 +265,66 @@ def find_equilibria(
             df.to_csv(target)
         return df
 
-    misbehaviour: list[float] = [0.0 for _ in range(no_schools)]
+    attack_levels: list[float] = [0.0 for _ in range(num_schools)]
 
-    def to_strategies(levels: list[float]) -> list[tuple[str, float]]:
+    def to_strategies(levels: list[float]) -> list[tuple[SchoolStrategy, float]]:
         return [
-            ("best_for_student", lvl) if lvl == 0.0 else ("best_for_cheap", lvl)
+            ("truthful", lvl) if lvl == 0.0 else ("strategic", lvl)
             for lvl in levels
         ]
 
     alternatives = [
         float(np.round(lvl, 2)) for lvl in np.arange(0.0, 1.00001, granularity_level)
     ]
-    max_no_rounds = len(alternatives) * 3
-    selected_seeds = seeds[:no_seeds]
+    max_num_rounds = len(alternatives) * 3
+    selected_seeds = seeds[:num_seeds]
 
     round_no = 0
     somebody_deviated = True
     while somebody_deviated:
         somebody_deviated = False
 
-        for agent_idx in range(no_schools):
+        for agent_idx in range(num_schools):
             round_no += 1
-            if round_no > max_no_rounds:
+            if round_no > max_num_rounds:
                 return finalize()
 
             aggregate_results: dict[float, tuple[float, float]] = {}
-            original_level = misbehaviour[agent_idx]
+            original_level = attack_levels[agent_idx]
             round_start_idx = len(records["strategy"])
 
             for level in alternatives:
-                misbehaviour[agent_idx] = level
+                attack_levels[agent_idx] = level
                 utilities: list[float] = []
 
                 for rand_seed in selected_seeds:
-                    run_cfg = replace(base_config, random_seed_no=int(rand_seed))
+                    run_cfg = replace(base_config, seed=int(rand_seed))
                     res = Simulation(run_cfg).simulate(
-                        given_strategies=to_strategies(misbehaviour)
+                        given_strategies=to_strategies(attack_levels)
                     )
 
                     records["round"].append(round_no)
                     records["deciding_agent"].append(agent_idx)
                     records["strategy"].append(level)
-                    for s in range(no_schools):
-                        records[f"utility_{s}"].append(res["utility"][s])
-                    utilities.append(float(res["utility"][agent_idx]))
+                    for s in range(num_schools):
+                        records[f"utility_{s}"].append(float(res.schools["utility"].iloc[s]))
+                    utilities.append(float(res.schools["utility"].iloc[agent_idx]))
                     records["seed"].append(int(rand_seed))
                     records["best_str"].append(False)
 
                     cap = base_config.school_capacity
-                    mean_welfare = float(
-                        np.mean([np.mean(res["welfare"][s]) / cap for s in range(no_schools)])
-                    )
-                    records["welfare"].append(mean_welfare)
+                    records["welfare"].append(float(res.yearly["welfare"].mean() / cap))
 
+                    wbt = res.welfare_by_type
                     for attr_type in base_config.all_attr_types:
-                        total_w = 0.0
-                        total_n = 0
-                        for s in range(no_schools):
-                            for entry in res[f"welfare{attr_type.id()}"][s]:
-                                if entry is not None and entry != -1:
-                                    total_w += entry[0] * entry[1]
-                                    total_n += entry[1]
-                        records[f"welfare{attr_type.id()}"].append(
-                            total_w / total_n if total_n > 0 else 0.0
+                        sub = wbt[wbt["attr_id"] == attr_type.id()]
+                        total_n = int(sub["count"].sum())
+                        mean_w = (
+                            float((sub["outcome"] * sub["count"]).sum() / total_n)
+                            if total_n > 0
+                            else 0.0
                         )
+                        records[f"welfare{attr_type.id()}"].append(mean_w)
 
                 aggregate_results[level] = (float(np.mean(utilities)), float(np.std(utilities)))
 
@@ -296,6 +344,6 @@ def find_equilibria(
             if best_level != original_level:
                 somebody_deviated = True
 
-            misbehaviour[agent_idx] = best_level
+            attack_levels[agent_idx] = best_level
 
     return finalize()

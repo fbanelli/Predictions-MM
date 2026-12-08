@@ -1,116 +1,155 @@
-"""Configuration dataclass for market simulations."""
+"""Three-stage configuration dataclasses aligned with the paper's architecture."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 from .attributes import Attributes
 
-ALL_STRATEGIES: tuple[str, ...] = ("standard", "best_for_student", "best_for_cheap")
+SchoolStrategy = Literal["baseline", "truthful", "strategic"]
+ALL_STRATEGIES: tuple[SchoolStrategy, ...] = ("baseline", "truthful", "strategic")
+
+RecommenderStrategy = Literal["knn", "knn_plus", "default", "perfect_info", "default_old"]
+MatchingMechanism = Literal["sd", "boston", "da", "boston_same_lottery"]
+MatchingPriority = Literal["random", "by_result", "by_utility"]
+BaselineOutcome = Literal["min", "average"]
+SchoolAttributeInit = Literal["all_max", "random"]
+
+_VALID_RECOMMENDER_STRATEGIES = frozenset(
+    {"knn", "knn_plus", "default", "perfect_info", "default_old"}
+)
+_VALID_MECHANISMS = frozenset({"sd", "boston", "da", "boston_same_lottery"})
+_VALID_PRIORITIES = frozenset({"random", "by_result", "by_utility"})
+_VALID_BASELINES = frozenset({"min", "average"})
+_VALID_SCHOOL_ATTRS = frozenset({"all_max", "random"})
 
 
-@dataclass
-class SimulationConfig:
-    """All parameters controlling a single school-choice market simulation."""
+@dataclass(frozen=True)
+class RecommenderConfig:
+    """Modeling stage: how past interaction outcomes inform student preferences."""
 
-    # Evaluation attributes (e.g. math score, English score)
-    no_eval_attributes: int = 1
-    scale_eval_attributes: int = 5  # ratings in [0, scale_eval_attributes]
-    eval_criteria: str = "sum"  # how evaluation criteria aggregate into a score
-
-    # Student attribute distribution (normal, rounded & clipped to scale)
-    mu: float = 1.0
-    sigma: float = 3.0
-
-    # Market size & capacity
-    no_schools: int = 10
-    school_capacity: int = 20
-    no_students: int = 200
-    no_years: int = 100
-
-    # Initial student awareness & observation noise
-    no_known_schools: int = 1
-    student_obs_noise: float = 0.05
-
-    # Recommender system settings
-    no_years_rs: int = 3
-    k: int = 1  # neighbours for KNN / KNN+
-    recommendation_strategy: str = "KNN"  # KNN, KNN+, default, perfect_info, default_old
+    strategy: RecommenderStrategy = "knn"
+    history_years: int = 3
+    k: int = 1
     rec_size: int = 10
-    rs_obs_noise: float = 0.0005
-    recommendation_weight: float = 1.0  # weight in [0, 1] placed on RS vs direct observation
+    noise: float = 0.0005
+    trust: float = 1.0
 
-    # Matching mechanism: <SD|Boston|DA>-<random|by_result|by_utility> or Boston_same_lottery
-    matching_algorithm: str = "DA-random"
+    def __post_init__(self) -> None:
+        if self.strategy not in _VALID_RECOMMENDER_STRATEGIES:
+            raise ValueError(f"Unknown recommender strategy: {self.strategy!r}")
+        if self.history_years < 1:
+            raise ValueError("history_years must be >= 1")
+        if self.k < 1:
+            raise ValueError("k must be >= 1")
+        if self.rec_size < 1:
+            raise ValueError("rec_size must be >= 1")
+        if self.noise < 0.0:
+            raise ValueError("noise must be >= 0")
+        if not (0.0 <= self.trust <= 1.0):
+            raise ValueError("trust must be in [0, 1]")
 
-    # School utility & strategic behaviour
-    alpha: float = 0.95  # fraction of extra student improvement incurred as school cost
-    cheap_bound: float = -1.0  # -1 = adaptive from student distribution; >= 0 = fixed threshold
-    misbehaviour_pct: float = 0.04  # fraction of max score withheld from expensive students
-    market_structure: str = "all-best_for_student-one-best_for_cheap"
-    school_attribute_values: str = "all_max"  # all_max or random
-    utility_composition: str = "pos_min"  # pos_min, pos_average, neg_min, neg_average
 
-    # Reproducibility
-    random_seed_no: int = 297
+@dataclass(frozen=True)
+class MatchingConfig:
+    """Matching stage: allocation mechanism and school priority ordering."""
+
+    mechanism: MatchingMechanism = "da"
+    priority: MatchingPriority = "random"
+
+    def __post_init__(self) -> None:
+        if self.mechanism not in _VALID_MECHANISMS:
+            raise ValueError(f"Unknown matching mechanism: {self.mechanism!r}")
+        if self.priority not in _VALID_PRIORITIES:
+            raise ValueError(f"Unknown matching priority: {self.priority!r}")
+        if self.mechanism == "sd" and self.priority == "by_utility":
+            raise ValueError("Serial Dictatorship ('sd') does not support 'by_utility' priority")
+
+
+@dataclass(frozen=True)
+class InteractionConfig:
+    """Interacting stage: school cost structure, utility offset, and adversarial attacks."""
+
+    cost_factor: float = 0.95
+    negative_utility: bool = False
+    baseline_outcome: BaselineOutcome = "min"
+    cheap_bound: float | None = None
+    attack_level: float = 0.04
+    num_strategic_schools: int = 1
+    school_attributes: SchoolAttributeInit = "all_max"
+
+    def __post_init__(self) -> None:
+        if self.cost_factor < 0.0:
+            raise ValueError("cost_factor must be >= 0")
+        if self.baseline_outcome not in _VALID_BASELINES:
+            raise ValueError(f"Unknown baseline_outcome: {self.baseline_outcome!r}")
+        if self.cheap_bound is not None and self.cheap_bound < 0.0:
+            raise ValueError("cheap_bound must be None (adaptive) or >= 0")
+        if not (0.0 <= self.attack_level <= 1.0):
+            raise ValueError("attack_level must be in [0, 1]")
+        if self.num_strategic_schools < 0:
+            raise ValueError("num_strategic_schools must be >= 0")
+        if self.school_attributes not in _VALID_SCHOOL_ATTRS:
+            raise ValueError(f"Unknown school_attributes: {self.school_attributes!r}")
+
+
+@dataclass(frozen=True)
+class SimulationConfig:
+    """Top-level market configuration composing Modeling, Matching, and Interacting stages."""
+
+    num_schools: int = 10
+    school_capacity: int = 20
+    num_students: int = 200
+    num_years: int = 100
+    num_attributes: int = 1
+    attribute_scale: int = 5
+    student_mu: float = 1.0
+    student_sigma: float = 3.0
+    num_known_schools: int = 1
+    student_obs_noise: float = 0.05
+    seed: int = 297
+
+    recommender: RecommenderConfig = field(default_factory=RecommenderConfig)
+    matching: MatchingConfig = field(default_factory=MatchingConfig)
+    interaction: InteractionConfig = field(default_factory=InteractionConfig)
 
     # Derived lookup tables populated in __post_init__
-    all_attr_types: list[Attributes] = field(init=False, repr=False, compare=False)
+    all_attr_types: tuple[Attributes, ...] = field(init=False, repr=False, compare=False)
     max_eval_score: float = field(init=False, repr=False, compare=False)
     atts_by_distance: dict[Attributes, list[list[Attributes]]] = field(
         init=False, repr=False, compare=False
     )
-    all_strategies: tuple[str, ...] = field(
+    all_strategies: tuple[SchoolStrategy, ...] = field(
         default=ALL_STRATEGIES, init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
-        if self.no_eval_attributes < 1:
-            raise ValueError("no_eval_attributes must be >= 1")
-        if self.scale_eval_attributes < 1:
-            raise ValueError("scale_eval_attributes must be >= 1")
-        if self.no_schools < 1:
-            raise ValueError("no_schools must be >= 1")
-        if self.no_students < 1:
-            raise ValueError("no_students must be >= 1")
+        if self.num_attributes < 1:
+            raise ValueError("num_attributes must be >= 1")
+        if self.attribute_scale < 1:
+            raise ValueError("attribute_scale must be >= 1")
+        if self.num_schools < 1:
+            raise ValueError("num_schools must be >= 1")
+        if self.num_students < 1:
+            raise ValueError("num_students must be >= 1")
         if self.school_capacity < 1:
             raise ValueError("school_capacity must be >= 1")
-        if self.no_years < 1:
-            raise ValueError("no_years must be >= 1")
-        if self.no_years_rs < 1:
-            raise ValueError("no_years_rs must be >= 1")
-        if not (0.0 <= self.recommendation_weight <= 1.0):
-            raise ValueError("recommendation_weight must be in [0, 1]")
-        if self.eval_criteria != "sum":
-            raise ValueError(f"Unsupported eval_criteria: {self.eval_criteria!r}")
-        if self.school_attribute_values not in {"all_max", "random"}:
-            raise ValueError(
-                f"Unsupported school_attribute_values: {self.school_attribute_values!r}"
-            )
-        if self.utility_composition not in {"pos_min", "pos_average", "neg_min", "neg_average"}:
-            raise ValueError(f"Unsupported utility_composition: {self.utility_composition!r}")
+        if self.num_years < 1:
+            raise ValueError("num_years must be >= 1")
+        if not (1 <= self.num_known_schools <= self.num_schools):
+            raise ValueError("num_known_schools must be in [1, num_schools]")
+        if self.interaction.num_strategic_schools > self.num_schools:
+            raise ValueError("num_strategic_schools cannot exceed num_schools")
 
-        self.all_attr_types = Attributes.all_combinations(
-            self.no_eval_attributes,
-            self.scale_eval_attributes,
-            eval_criteria=self.eval_criteria,
-        )
-        self.max_eval_score = max(a.eval_score() for a in self.all_attr_types)
-        self.atts_by_distance = _build_atts_by_distance(self.all_attr_types)
-
-    @property
-    def utility_sign(self) -> str:
-        """'pos' or 'neg'."""
-        return self.utility_composition[:3]
-
-    @property
-    def standard_utility_mode(self) -> str:
-        """'min' or 'average'."""
-        return self.utility_composition[4:]
+        all_attrs = Attributes.all_combinations(self.num_attributes, self.attribute_scale)
+        object.__setattr__(self, "all_attr_types", all_attrs)
+        object.__setattr__(self, "max_eval_score", max(a.eval_score() for a in all_attrs))
+        object.__setattr__(self, "atts_by_distance", _build_atts_by_distance(all_attrs))
 
 
 def _build_atts_by_distance(
-    all_attr_types: list[Attributes],
+    all_attr_types: tuple[Attributes, ...],
 ) -> dict[Attributes, list[list[Attributes]]]:
     """For each attribute type, group all attribute types by ascending Euclidean distance."""
     result: dict[Attributes, list[list[Attributes]]] = {}

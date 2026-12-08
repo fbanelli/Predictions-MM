@@ -7,39 +7,40 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from .config import MatchingConfig, MatchingPriority
     from .model import School, Student
 
 
 def _school_priority_orders(
     students: list[Student],
     schools: list[School],
-    ordering: str,
+    priority: MatchingPriority,
     rng: np.random.RandomState,
 ) -> dict[int, dict[int, int]]:
     """Build per-school student rank maps ``{school_id: {student_id: rank}}`` (0 = highest)."""
-    no_students = len(students)
-    student_indices = list(range(no_students))
+    num_students = len(students)
+    student_indices = list(range(num_students))
     school_ids = range(len(schools))
 
-    if ordering == "random":
+    if priority == "random":
         order = {s_id: rng.permutation(student_indices) for s_id in school_ids}
-    elif ordering == "by_result":
+    elif priority == "by_result":
         scored = [(i, students[i].attr.eval_score()) for i in student_indices]
         univ_order = [pair[0] for pair in sorted(scored, key=lambda x: -x[1])]
         order = {s_id: univ_order for s_id in school_ids}
-    elif ordering == "by_utility":
+    elif priority == "by_utility":
         order = {}
         for s_id in school_ids:
             scored = [
-                (i, float(schools[s_id].decision(students[i].attr, return_utility_if_best=True)))
-                for i in student_indices
+                (i, schools[s_id].truthful_utility(students[i].attr))
+                for i in range(num_students)
             ]
             order[s_id] = [pair[0] for pair in sorted(scored, key=lambda x: -x[1])]
     else:
-        raise ValueError(f"Unknown matching ordering: {ordering!r}")
+        raise ValueError(f"Unknown matching priority: {priority!r}")
 
     return {
-        s_id: {int(order[s_id][rank]): rank for rank in range(no_students)}
+        s_id: {int(order[s_id][rank]): rank for rank in range(num_students)}
         for s_id in school_ids
     }
 
@@ -55,21 +56,21 @@ def _student_preference_lists(students: list[Student]) -> dict[int, list[int]]:
 def serial_dictatorship(
     students: list[Student],
     schools: list[School],
-    ordering: str,
+    priority: MatchingPriority,
     rng: np.random.RandomState,
 ) -> dict[int, int]:
     """Serial Dictatorship (``random`` or ``by_result`` student ordering)."""
     free_places = {j: schools[j].size for j in range(len(schools))}
     allocation: dict[int, int] = {}
-    no_students = len(students)
+    num_students = len(students)
 
-    if ordering == "random":
-        order = [int(i) for i in rng.permutation(no_students)]
-    elif ordering == "by_result":
-        scored = [(i, students[i].attr.eval_score()) for i in range(no_students)]
+    if priority == "random":
+        order = [int(i) for i in rng.permutation(num_students)]
+    elif priority == "by_result":
+        scored = [(i, students[i].attr.eval_score()) for i in range(num_students)]
         order = [pair[0] for pair in sorted(scored, key=lambda x: -x[1])]
     else:
-        raise ValueError(f"Unsupported ordering for SD: {ordering!r}")
+        raise ValueError(f"Unsupported priority for SD: {priority!r}")
 
     for student_idx in order:
         pref_i = students[student_idx].pref
@@ -90,12 +91,12 @@ def serial_dictatorship(
 def boston_matching(
     students: list[Student],
     schools: list[School],
-    ordering: str,
+    priority: MatchingPriority,
     rng: np.random.RandomState,
 ) -> dict[int, int]:
     """Immediate Acceptance (Boston) mechanism with per-school priority orderings."""
     free_places = {j: schools[j].size for j in range(len(schools))}
-    rank_maps = _school_priority_orders(students, schools, ordering, rng)
+    rank_maps = _school_priority_orders(students, schools, priority, rng)
     prefs = _student_preference_lists(students)
 
     allocation: dict[int, int] = {}
@@ -138,11 +139,11 @@ def boston_matching(
 def deferred_acceptance(
     students: list[Student],
     schools: list[School],
-    ordering: str,
+    priority: MatchingPriority,
     rng: np.random.RandomState,
 ) -> dict[int, int]:
     """Student-proposing Deferred Acceptance (Gale-Shapley) mechanism."""
-    rank_maps = _school_priority_orders(students, schools, ordering, rng)
+    rank_maps = _school_priority_orders(students, schools, priority, rng)
     prefs = {i: list(p) for i, p in _student_preference_lists(students).items()}
 
     unassigned = list(range(len(students)))
@@ -204,21 +205,16 @@ def boston_same_lottery(
 def run_matching(
     students: list[Student],
     schools: list[School],
-    matching_algorithm: str,
+    matching: MatchingConfig,
     rng: np.random.RandomState,
 ) -> dict[int, int]:
-    """Dispatch to the configured matching mechanism."""
-    if matching_algorithm == "Boston_same_lottery":
+    """Dispatch to the configured matching mechanism and priority ordering."""
+    if matching.mechanism == "boston_same_lottery":
         return boston_same_lottery(students, schools, rng)
-
-    parts = matching_algorithm.split("-")
-    mechanism = parts[0]
-    ordering = parts[1] if len(parts) > 1 else ""
-
-    if mechanism == "SD":
-        return serial_dictatorship(students, schools, ordering, rng)
-    if mechanism == "Boston":
-        return boston_matching(students, schools, ordering, rng)
-    if mechanism == "DA":
-        return deferred_acceptance(students, schools, ordering, rng)
-    raise ValueError(f"Unknown matching_algorithm: {matching_algorithm!r}")
+    if matching.mechanism == "sd":
+        return serial_dictatorship(students, schools, matching.priority, rng)
+    if matching.mechanism == "boston":
+        return boston_matching(students, schools, matching.priority, rng)
+    if matching.mechanism == "da":
+        return deferred_acceptance(students, schools, matching.priority, rng)
+    raise ValueError(f"Unknown matching mechanism: {matching.mechanism!r}")
