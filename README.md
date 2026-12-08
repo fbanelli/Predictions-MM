@@ -1,42 +1,68 @@
 # Strategic Behavior in Two-sided Matching Markets with Prediction-enhanced Preference-formation
-This repository contains an agent-based simulation for repeated school choice. Its goal is to investigate the effects of adversarial interaction attacks on both schools and students.
 
-For detailed information on the model please see the paper titled "Strategic Behavior in Two-sided Matching Markets with Prediction-enhanced Preference-formation" (- working paper).
+An agent-based simulation for repeated school choice investigating the effects of adversarial interaction attacks on schools and students.
 
-## Programming language
-The simulation is coded in Python - version 3.8.10.
+For detailed information on the model, see the paper *"Strategic Behavior in Two-sided Matching Markets with Prediction-enhanced Preference-formation"*.
 
-## Files
-Before running the code, please make sure all the required libraries are installed. For each *.py file, the used libraries are imported at the top of the code.
+## Setup
 
-In this repository, you will find the following files:
+Requires Python `>=3.10` and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-### config.csv
-A file with all the relevant parameters, some example values, and a short explanation of what each parameter controls. Note, that there are more parameters than described in the paper. For simplicity, within the paper, we kept some of them (e.g. the number of attributes) fixed.
-
-Config files of this type can be used to run different simulations. You can either change this one, or create a new following the structure of config.csv.
-
-### Market.py
-This defines classes for attributes, students, schools, and market.
-
-### Simulation.py
-Contains classes for simulating the market. There is a simulation class and functions for finding the equilibria. Finally, it has a function to generate the config files necessary for running the experiments reported in the paper. To create the *.csv files and run the simulations, you can use the following commands:
-
-```python
-import simulation as sim
-x, y, z = sim.configs_ve()
-sim.generate_config_csvs(x, y, z, no_folders = 1)
-sim.run_sims(file_name_configs='Simulation_results\\file_names1.txt')
+```bash
+uv sync
 ```
 
-By increasing the number of folders one can paralelise the simulation. Running the simulation for the parameters in config XXXXX.csv produces the file runXXXXX.csv with the respective results. Moreover, depending on the operating system, you might need to create a Simulation_results folder first. You can also create alternatives for the configs_ve function to test for other parameter combinations.
+Run tests and linter:
 
-Finally, the find_equilibria function performs the best-response analysis for the configuration specified in config.csv:
-
-```python
-sim.find_equilibria(0.25) 
+```bash
+uv run pytest
+uv run ruff check src tests
 ```
 
+## Usage
 
-### Data_analysis.py
-The file contains code for visualising the simulartion results. However, this is not part of the core simulation, but could be useful as an example for visualising the data.
+### Running a single simulation
+
+```python
+from predictions_mm import Simulation, SimulationConfig
+
+# From the default config.csv
+sim = Simulation("config.csv")
+results = sim.simulate()
+
+# Or programmatically via SimulationConfig
+cfg = SimulationConfig(no_schools=10, matching_algorithm="DA-random", no_years=50)
+results = Simulation(config=cfg).simulate()
+```
+
+### Batch experiments
+
+```python
+from predictions_mm import configs_ve, generate_config_csvs, run_sims
+
+base, changing, var_lists = configs_ve()
+generate_config_csvs(base, changing, var_lists, path="Simulation_results", no_folders=1)
+run_sims("Simulation_results/file_names1.txt")
+```
+
+### Best-response equilibrium analysis
+
+```python
+from predictions_mm import find_equilibria
+
+df = find_equilibria(granularity_level=0.25, file_name="config.csv")
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `config.csv` | Default simulation parameters with descriptions |
+| `src/predictions_mm/config.py` | `SimulationConfig` dataclass, CSV I/O, validation, and attribute distance tables |
+| `src/predictions_mm/attributes.py` | `Attributes` value object for student and school evaluation criteria |
+| `src/predictions_mm/model.py` | `Student`, `School`, and `Market` entities |
+| `src/predictions_mm/recommender.py` | Recommender strategies (`KNN`, `KNN+`, `default`, `perfect_info`, `default_old`) |
+| `src/predictions_mm/matching.py` | Matching mechanisms (`SD`, `Boston`, `DA`, `Boston_same_lottery`) |
+| `src/predictions_mm/simulation.py` | `Simulation`, batch runners, `find_equilibria`, and experiment grid generation |
+| `src/predictions_mm/analysis.py` | Result aggregation and plotting utilities |
+| `tests/` | `pytest` unit and integration tests |

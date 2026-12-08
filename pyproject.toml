@@ -1,0 +1,36 @@
+[project]
+name = "predictions-mm"
+version = "0.1.0"
+description = "Agent-based simulation for repeated school choice with prediction-enhanced preference formation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24,<3",
+    "pandas>=2,<3",
+    "scipy>=1.10,<2",
+    "matplotlib>=3.7,<4",
+    "seaborn>=0.13,<1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/predictions_mm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
